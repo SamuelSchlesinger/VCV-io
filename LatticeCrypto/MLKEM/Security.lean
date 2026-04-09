@@ -53,23 +53,48 @@ variable (params : Params) (ring : NTTRingOps) (encoding : Encoding params)
 
 /-! ### K-PKE δ-Correctness -/
 
+/-- Per-message decryption failure probability for K-PKE, over the joint randomness of key
+generation and encryption (coins `r`).
+
+This is the probability that compression noise corrupts the message during decryption.
+From the algebraic identity (CRYSTALS-Kyber Theorem 1 proof), the failure event is:
+
+  `‖eᵀr + e₂ + c_v − sᵀe₁ + cᵀ_t·r − sᵀc_u‖_∞ ≥ ⌈q/4⌉`
+
+where `e, s` come from key generation, `r, e₁, e₂` from encryption, and `c_t, c_u, c_v` are
+compression errors from `Compress/Decompress`.
+
+Defined in terms of `KPKE.asExplicitCoins` fields to ensure instance agreement for the
+seed sampling. Operationally, keygen samples a seed `d ← $ᵗ Seed32` and computes
+`keygenFromSeed d`. -/
+noncomputable def KPKE.failureProb [SampleableType Coins] (msg : Message) : ℝ≥0∞ :=
+  let pke := KPKE.asExplicitCoins params ring encoding prims
+  Pr[= false | do
+    let (pk, sk) ← pke.keygen
+    let r ← ($ᵗ Coins : ProbComp Coins)
+    let c := pke.encrypt pk msg r
+    let msg' := pke.decrypt sk c
+    pure (decide (msg' = some msg))]
+
 section Correctness
 
 variable [SampleableType Coins]
 
-/-- **K-PKE δ-correctness.**
+/-- **K-PKE δ-correctness** (CRYSTALS-Kyber Theorem 1).
 
-For honestly generated keys, there exists a concrete failure bound `δ` such that decryption
-recovers the encrypted plaintext with probability at least `1 - δ`. The failure probability
-depends on the noise distribution parameters
-(η₁, η₂) and compression parameters (d_u, d_v); concrete values are given in FIPS 203 Table 1:
+K-PKE is δ-correct where δ is the worst-case (over messages) per-message decryption failure
+probability. The failure probability depends on the noise distributions (determined by η₁, η₂)
+and compression parameters (d_u, d_v); concrete values for the approved ML-KEM parameter sets
+are (FIPS 203 Table 1):
 
 - ML-KEM-512:  δ ≈ 2⁻¹³⁸·⁸
 - ML-KEM-768:  δ ≈ 2⁻¹⁶⁴·⁸
 - ML-KEM-1024: δ ≈ 2⁻¹⁷⁴·⁸ -/
 theorem kpke_delta_correct :
-    ∃ δ : ℝ≥0∞, (KPKE.asExplicitCoins params ring encoding prims).deltaCorrect δ := by
-  sorry
+    (KPKE.asExplicitCoins params ring encoding prims).deltaCorrect
+      (⨆ msg, KPKE.failureProb params ring encoding prims msg) := by
+  intro msg
+  exact le_iSup (KPKE.failureProb params ring encoding prims) msg
 
 end Correctness
 
@@ -181,7 +206,18 @@ theorem ind_cca_security
             PRFScheme.prfAdvantage (prfJ params encoding prims) prfAdv +
             ((2 * qHK + 3 : ℕ) : ℝ) * correctnessBound +
             2 * ((2 * qHK + 2 : ℕ) : ℝ) * epsMsg := by
-  sorry
+  -- Step 1: Obtain the MLWE problem and reduction from IND-CPA security
+  obtain ⟨mlwe, h_mlwe⟩ := kpke_ind_cpa_security params ring encoding prims
+  exact ⟨mlwe, fun adv => by
+    -- Step 2: Apply the composed FO transform bound (HHK17 Corollary)
+    obtain ⟨cpaAdv₁, cpaAdv₂, prfAdv, h_fo⟩ := FujisakiOkamoto.IND_CCA_bound
+      (KPKE.asExplicitCoins params ring encoding prims)
+      (fun (m : Message) (_c : KPKE.Ciphertext params encoding) => m)
+      (prfJ params encoding prims) adv correctnessBound epsMsg qHK
+    -- Step 3: Reduce each IND-CPA term to an MLWE term
+    obtain ⟨mlweAdv₁, h₁⟩ := h_mlwe cpaAdv₁
+    obtain ⟨mlweAdv₂, h₂⟩ := h_mlwe cpaAdv₂
+    exact ⟨mlweAdv₁, mlweAdv₂, prfAdv, by linarith⟩⟩
 
 end IND_CCA
 
